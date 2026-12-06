@@ -1,0 +1,227 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Noitis'creaciones - Control de ingresos</title>
+  <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
+  <style>
+    body {
+      margin: 0;
+      padding: 24px 16px;
+      background: #111;
+      color: white;
+      font-family: Arial, sans-serif;
+      text-align: center;
+    }
+    .panel {
+      max-width: 440px;
+      margin: 20px auto;
+      padding: 24px;
+      background: #202020;
+      border: 1px solid #b68b35;
+      border-radius: 16px;
+    }
+    h1 { color: #d8b45a; font-size: 25px; }
+    input, button {
+      box-sizing: border-box;
+      width: 100%;
+      padding: 14px;
+      margin-top: 12px;
+      border-radius: 8px;
+      font-size: 17px;
+    }
+    input { text-align: center; }
+    button {
+      border: 0;
+      background: #c49a42;
+      color: #111;
+      font-weight: bold;
+      cursor: pointer;
+    }
+    #reader { width: 100%; margin-top: 20px; }
+    #mensaje {
+      margin-top: 18px;
+      padding: 16px;
+      border-radius: 10px;
+      font-size: 20px;
+      font-weight: bold;
+    }
+    .verde { background: #176b36; }
+    .rojo { background: #9c2525; }
+    .oculto { display: none; }
+    small { color: #ccc; }
+  </style>
+</head>
+<body>
+  <div class="panel">
+    <h1>NOITIS'CREACIONES</h1>
+    <h2>CONTROL DE INGRESOS</h2>
+    <p>FIESTA DE EGRESADOS 2026</p>
+
+    <div id="acceso">
+      <input id="pin" type="password" inputmode="numeric"
+        placeholder="Ingresá el PIN del personal">
+      <button onclick="ingresar()">INGRESAR</button>
+    </div>
+
+    <div id="lector" class="oculto">
+      <p>Acceso habilitado</p>
+      <button onclick="activarCamara()">ACTIVAR CÁMARA</button>
+      <div id="reader"></div>
+    </div>
+
+    <div id="mensaje"></div>
+    <p><small>Control privado de entradas</small></p>
+  </div>
+
+  <iframe name="backendFrame" id="backendFrame"
+    style="display:none"></iframe>
+  <form id="backendForm" method="post" target="backendFrame"
+    style="display:none"></form>
+
+<script>
+const URL_APPS_SCRIPT =
+  "https://script.google.com/macros/s/AKfycbxlor7uLvbZ4YFL9v3nI6yNhwmyZsWjD0-ebyjTGSzhx1JK0-7-E85mvqhUl6sxGks/exec";
+
+let sesion = "";
+let lectorQR = null;
+let procesando = false;
+const pendientes = {};
+
+window.addEventListener("message", function(event) {
+  if (event.source !== document.getElementById("backendFrame").contentWindow) return;
+
+  const data = event.data;
+  if (!data || !data.solicitud || !pendientes[data.solicitud]) return;
+
+  pendientes[data.solicitud](data.resultado);
+  delete pendientes[data.solicitud];
+});
+
+function solicitar(datos) {
+  return new Promise((resolve, reject) => {
+    const id = Date.now() + "_" + Math.random().toString(36).slice(2);
+    datos.solicitud = id;
+    pendientes[id] = resolve;
+
+    const form = document.getElementById("backendForm");
+    form.innerHTML = "";
+    form.action = URL_APPS_SCRIPT;
+
+    Object.keys(datos).forEach(key => {
+      const campo = document.createElement("input");
+      campo.type = "hidden";
+      campo.name = key;
+      campo.value = datos[key];
+      form.appendChild(campo);
+    });
+
+    form.submit();
+
+    setTimeout(() => {
+      if (pendientes[id]) {
+        delete pendientes[id];
+        reject(new Error("No hubo respuesta del servidor."));
+      }
+    }, 20000);
+  });
+}
+
+function mostrar(texto, tipo) {
+  const caja = document.getElementById("mensaje");
+  caja.textContent = texto;
+  caja.className = tipo;
+}
+
+async function ingresar() {
+  const pin = document.getElementById("pin").value.trim();
+  if (!pin) {
+    mostrar("Ingresá el PIN.", "rojo");
+    return;
+  }
+
+  mostrar("Verificando...", "");
+
+  try {
+    const respuesta = await solicitar({
+      accion: "login",
+      pin: pin
+    });
+
+    if (respuesta && respuesta.ok) {
+      sesion = respuesta.sesion;
+      document.getElementById("acceso").classList.add("oculto");
+      document.getElementById("lector").classList.remove("oculto");
+      mostrar("ACCESO HABILITADO", "verde");
+    } else {
+      mostrar(respuesta?.mensaje || "PIN incorrecto.", "rojo");
+    }
+  } catch (error) {
+    mostrar(error.message, "rojo");
+  }
+}
+
+async function activarCamara() {
+  if (!sesion) return;
+
+  try {
+    if (!lectorQR) lectorQR = new Html5Qrcode("reader");
+
+    await lectorQR.start(
+      { facingMode: "environment" },
+      { fps: 10, qrbox: { width: 250, height: 250 } },
+      validarQR
+    );
+
+    mostrar("CÁMARA ACTIVA. ESCANEÁ UNA ENTRADA.", "verde");
+  } catch (error) {
+    mostrar("No se pudo activar la cámara. Revisá los permisos.", "rojo");
+  }
+}
+
+function obtenerToken(texto) {
+  const valor = texto.trim();
+
+  try {
+    const url = new URL(valor);
+    const token = url.searchParams.get("token") ||
+                  url.searchParams.get("t") ||
+                  url.searchParams.get("codigo") ||
+                  url.searchParams.get("code");
+    if (token) return token;
+  } catch (e) {}
+
+  return valor;
+}
+
+async function validarQR(texto) {
+  if (procesando) return;
+  procesando = true;
+
+  try {
+    const token = obtenerToken(texto);
+    mostrar("VERIFICANDO ENTRADA...", "");
+
+    const respuesta = await solicitar({
+      accion: "validar",
+      sesion: sesion,
+      token: token
+    });
+
+    if (respuesta?.estado === "AUTORIZADO") {
+      mostrar("¡ENTRADA AUTORIZADA! N.º " + respuesta.numero, "verde");
+    } else if (respuesta?.estado === "UTILIZADO") {
+      mostrar("ENTRADA YA UTILIZADA", "rojo");
+    } else {
+      mostrar("ENTRADA INVÁLIDA O ERROR DE VALIDACIÓN", "rojo");
+    }
+  } catch (error) {
+    mostrar("SIN RESPUESTA DEL SERVIDOR. NO AUTORIZAR.", "rojo");
+  }
+
+  setTimeout(() => { procesando = false; }, 2500);
+}
+</script>
+</body>
+</html>
